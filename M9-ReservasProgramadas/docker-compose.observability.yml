@@ -46,23 +46,55 @@ services:
     environment:
       <<: *otel-common
       OTEL_SERVICE_NAME: m9-reservas
+      M9_AUTH_MODE: demo
+      ROUTE_RESOLVER_MODE: stub
+      DISPATCH_MODE: events
+      M5_BASE_URL: http://m5-stub:3001
+      M7_BASE_URL: http://m7-stub:3002
     depends_on:
       alloy:
         condition: service_started
+      m5-stub:
+        condition: service_healthy
+      m7-stub:
+        condition: service_healthy
 
   m5-stub:
     image: m9-reservas-programadas:ae4-observabilidad
+    command: [node, dist/stubs/m5/server.js]
     environment:
       <<: *otel-common
       OTEL_SERVICE_NAME: m5-stub
       OTEL_LOGS_ENABLED: 'false'
+      PORT: '3001'
+      M5_STUB_AUTO_RESPOND: 'true'
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-m9}:${RABBITMQ_PASSWORD:-m9-local}@rabbitmq:5672
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - reservas-network
+    healthcheck:
+      test: [CMD-SHELL, 'wget -qO- http://localhost:3001/health']
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   m7-stub:
     image: m9-reservas-programadas:ae4-observabilidad
+    command: [node, dist/stubs/m7/server.js]
     environment:
       <<: *otel-common
       OTEL_SERVICE_NAME: m7-stub
       OTEL_LOGS_ENABLED: 'false'
+      PORT: '3002'
+    networks:
+      - reservas-network
+    healthcheck:
+      test: [CMD-SHELL, 'wget -qO- http://localhost:3002/health']
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
 volumes:
   alloy-data:
