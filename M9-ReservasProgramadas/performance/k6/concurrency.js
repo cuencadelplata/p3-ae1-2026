@@ -7,7 +7,7 @@
 import { check, fail } from 'k6';
 import http from 'k6/http';
 
-import { conflictive, crear, parse } from './lib/api.js';
+import { conflictive, crear, params, parse } from './lib/api.js';
 import { BASE_URL, cloudOptions, futureIso, num, reservaPayload, testTags } from './lib/config.js';
 import { buildSummary } from './lib/summary.js';
 
@@ -60,6 +60,7 @@ export default function (data) {
 export function teardown(data) {
   for (const id of data.ids) {
     const response = http.get(`${BASE_URL}/reservas/${id}`, {
+      ...params('GET /reservas/:id (invariante)', 'invariant'),
       tags: { name: 'GET /reservas/:id (invariante)', op: 'invariant' },
     });
     const estado = parse(response)?.estado;
@@ -69,8 +70,8 @@ export function teardown(data) {
     });
     if (estado === 'CANCELADA') {
       const again = http.del(`${BASE_URL}/reservas/${id}`, null, {
+        ...params('DELETE /reservas/:id (invariante)', 'invariant', { expected: [409] }),
         tags: { name: 'DELETE /reservas/:id (invariante)', op: 'invariant' },
-        responseCallback: http.expectedStatuses(409),
       });
       check(again, {
         'invariante: no se cancela dos veces (409)': (r) =>
