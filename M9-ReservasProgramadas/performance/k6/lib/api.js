@@ -31,7 +31,7 @@ const headers = () => {
   };
 };
 
-const params = (name, op, extra = {}) => ({
+export const params = (name, op, extra = {}) => ({
   headers: headers(),
   timeout: __ENV.REQUEST_TIMEOUT || '10s',
   tags: { name, op, ...extra.tags },

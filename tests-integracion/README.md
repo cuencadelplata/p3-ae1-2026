@@ -24,6 +24,8 @@
 1. Seguí el [arranque del stack completo](../README.md#levantar-el-stack-completo)
    para preparar la red, el `.env` raíz y `modulo7/.env`. Usá
    `ROUTE_RESOLVER_MODE=m4` para probar las rutas reales.
+   El Compose común aplica automáticamente el esquema Prisma de M5 antes de
+   iniciar su API; si el servicio de migración falla, no continúes con el E2E.
 2. Corré el test desde la raíz:
 
    ```sh

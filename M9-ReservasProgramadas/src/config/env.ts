@@ -26,7 +26,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().max(65_535).default(3000),
   M5_BASE_URL: urlWithDefault('http://localhost:3001'),
   M7_BASE_URL: urlWithDefault('http://localhost:3002'),
-  M5_TIMEOUT_MS: z.coerce.number().int().positive().default(3_000),
+  M5_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
   M7_TIMEOUT_MS: z.coerce.number().int().positive().default(3_000),
   DISPATCH_MODE: z.enum(['rest', 'events']).default('rest'),
   M9_DISPATCH_AUTH_URL: z.preprocess(

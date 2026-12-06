@@ -1,0 +1,381 @@
+name: E2E integración de nueve módulos
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-integracion-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e-integral:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      COMPOSE_FILE: docker-compose.yml:.e2e-single-replica.yml
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validar y enmascarar secretos; generar .env temporal
+        shell: bash
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          QR_INTERNAL_API_KEY: ${{ secrets.QR_INTERNAL_API_KEY }}
+          M7_API_KEY: ${{ secrets.M7_API_KEY }}
+          M9_DISPATCH_AUTH_TOKEN: ${{ secrets.M9_DISPATCH_AUTH_TOKEN }}
+          M1_OPERADOR_PASSWORD: ${{ secrets.M1_OPERADOR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in JWT_SECRET QR_INTERNAL_API_KEY M7_API_KEY M9_DISPATCH_AUTH_TOKEN M1_OPERADOR_PASSWORD; do
+            value="${!name:-}"
+            if [[ -z "$value" ]]; then
+              echo "::error::Falta configurar el GitHub Secret requerido: $name"
+              exit 1
+            fi
+            if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+              echo "::error::El GitHub Secret $name no puede contener saltos de línea."
+              exit 1
+            fi
+            printf '::add-mask::%s\n' "$value"
+          done
+          if (( ${#QR_INTERNAL_API_KEY} < 16 )); then
+            echo '::error::QR_INTERNAL_API_KEY debe tener al menos 16 caracteres.'
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          def quote(value: str) -> str:
+              if "\n" in value or "\r" in value:
+                  raise SystemExit("Los secretos de CI no pueden contener saltos de línea.")
+              return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+          text = Path(".env.example").read_text(encoding="utf-8")
+          text, replacements = re.subn(
+              r"(?m)^JWT_SECRET=.*$",
+              lambda _: "JWT_SECRET=" + quote(os.environ["JWT_SECRET"]),
+              text,
+          )
+          if replacements != 1:
+              raise SystemExit(".env.example debe contener exactamente una línea JWT_SECRET activa.")
+
+          values = {
+              "QR_INTERNAL_API_KEY": os.environ["QR_INTERNAL_API_KEY"],
+              "M7_API_KEY": os.environ["M7_API_KEY"],
+              "M9_DISPATCH_AUTH_TOKEN": os.environ["M9_DISPATCH_AUTH_TOKEN"],
+              "M1_OPERADOR_PASSWORD": os.environ["M1_OPERADOR_PASSWORD"],
+              "M1_OPERADOR_EMAIL": "operador@movilidad.com",
+              # M3 requiere estas variables. El hostname deliberadamente inválido
+              # activa su fallback local; no representa persistencia Supabase.
+              "SUPABASE_URL": "https://supabase.invalid",
+              "SUPABASE_SERVICE_ROLE_KEY": "ci-placeholder-not-a-credential",
+              "M6_M7_URL": "http://m8-m7-sandbox:4020",
+              "M8_M7_PAYMENTS_URL": "http://m8-m7-sandbox:4020",
+              "M7_URL": "http://m8-m7-sandbox:4020",
+              "M7_BASE_URL": "http://m8-m7-sandbox:4020",
+              "ROUTE_RESOLVER_MODE": "m4",
+          }
+          lines = text.rstrip().splitlines()
+          for key, value in values.items():
+              lines = [line for line in lines if not line.startswith(key + "=")]
+              lines.append(f"{key}={quote(value)}")
+          Path(".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          os.chmod(".env", 0o600)
+          PY
+
+          # El gateway normal balancea entre dos réplicas. Para este job se deja
+          # solo m2-api-1 y se conserva el resto de su configuración.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source = Path("m2/integrated/gateway.conf").read_text(encoding="utf-8")
+          second = "    server m2-api-2:3000 resolve max_fails=2 fail_timeout=10s;\n"
+          if source.count(second) != 1:
+              raise SystemExit("No se encontró la entrada esperada de m2-api-2 en el gateway.")
+          Path(".e2e-m2-gateway.conf").write_text(source.replace(second, ""), encoding="utf-8")
+          Path(".e2e-single-replica.yml").write_text(
+              "services:\n"
+              "  m2-gateway:\n"
+              "    volumes:\n"
+              "      - ./.e2e-m2-gateway.conf:/etc/nginx/conf.d/default.conf:ro\n",
+              encoding="utf-8",
+          )
+          PY
+
+          docker compose config --quiet
+
+      - name: Crear red y preparar sandbox contractual de M7
+        shell: bash
+        env:
+          M7_API_KEY: ${{ secrets.M7_API_KEY }}
+        run: |
+          set -euo pipefail
+          docker network inspect reservas-network >/dev/null 2>&1 || docker network create reservas-network
+          docker build -t m7-sandbox:local ./modulo8/infra/m7-payments-sandbox
+          docker run -d \
+            --name m8-m7-sandbox \
+            --network reservas-network \
+            --publish 127.0.0.1:4020:4020 \
+            --env M7_API_KEY \
+            --env UNREGISTERED_TRIPS=not_found \
+            m7-sandbox:local
+
+          for attempt in {1..30}; do
+            if curl --silent --fail http://localhost:4020/health >/dev/null; then
+              echo 'Sandbox M7 listo (HTTP 200).'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo '::error::El sandbox contractual de M7 no alcanzó health en 60 segundos.'
+          exit 1
+
+      - name: Etapa A - infraestructura y bases de datos
+        id: infra
+        run: >-
+          docker compose up -d --wait --wait-timeout 300
+          redis rabbitmq postgres m2-db m4-postgres m5-postgres-db m6-tripdb m8-postgres
+
+      - name: Etapa B - M1, M3, M4 y M2
+        id: m1_m4_m2
+        run: >-
+          docker compose up -d --wait --wait-timeout 300
+          m1-identidad-acceso m3-vehiculos m3-conductor-api m3-conductor-consumer
+          m4-api m2-api-1 m2-gateway m2-worker
+        # m2-migrate se ejecuta y se espera como dependencia de m2-api-1/m2-worker.
+        # Se omite m2-api-2 intencionalmente para reducir recursos.
+
+      - name: Etapa C - M5, M6, M8 y M9
+        id: m5_m9
+        run: >-
+          docker compose up -d --wait --wait-timeout 300
+          m5-dispatch-service m6-viajes-app m6-viajes m8-app m9-reservas
+        # m5-db-migrate se ejecuta y se espera como dependencia de M5.
+        # No se levanta m7-api: todos los consumidores usan el sandbox contractual.
+        # El E2E no invoca m6-cancelacion ni m6-fachada.
+
+      - name: Verificar contenedores y salud de M1-M9
+        id: health
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          docker compose ps --all > artifacts/docker-compose-ps.txt 2>&1
+          cat artifacts/docker-compose-ps.txt
+
+          set +e
+          M7_URL=http://localhost:4020 node --env-file=.env tests-integracion/salud.mjs \
+            > artifacts/salud-output.log 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > artifacts/salud-exit-code.txt
+          cat artifacts/salud-output.log
+          exit "$rc"
+
+      - name: Ejecutar E2E integral
+        id: e2e
+        if: ${{ always() && steps.health.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          M7_URL: http://localhost:4020
+          M1_OPERADOR_EMAIL: operador@movilidad.com
+          M1_OPERADOR_PASSWORD: ${{ secrets.M1_OPERADOR_PASSWORD }}
+          M9_DISPATCH_AUTH_TOKEN: ${{ secrets.M9_DISPATCH_AUTH_TOKEN }}
+          E2E_RESERVA_PROGRAMADA: '1'
+          METODO_PAGO: efectivo
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          set +e
+          node --env-file=.env --test tests-integracion/flujo-completo.e2e.mjs \
+            > artifacts/e2e-output.log 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > artifacts/e2e-exit-code.txt
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo 'Salida E2E guardada para el artefacto; no se imprime en los logs del job.'
+          exit "$rc"
+
+      - name: Capturar estado, contenedores fallidos y logs redactados
+        if: ${{ always() }}
+        shell: bash
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          QR_INTERNAL_API_KEY: ${{ secrets.QR_INTERNAL_API_KEY }}
+          M7_API_KEY: ${{ secrets.M7_API_KEY }}
+          M9_DISPATCH_AUTH_TOKEN: ${{ secrets.M9_DISPATCH_AUTH_TOKEN }}
+          M1_OPERADOR_PASSWORD: ${{ secrets.M1_OPERADOR_PASSWORD }}
+        run: |
+          mkdir -p artifacts
+          docker compose ps --all > artifacts/docker-compose-ps.txt 2>&1 || true
+          : > artifacts/unhealthy-container-logs.txt
+          for id in $(docker ps -aq --filter label=com.docker.compose.project=movilidad-urbana 2>/dev/null); do
+            state=$(docker inspect --format '{{.State.Status}}' "$id" 2>/dev/null || echo unknown)
+            health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2>/dev/null || echo unknown)
+            if [[ "$state" != running || ( "$health" != healthy && "$health" != none ) ]]; then
+              name=$(docker inspect --format '{{.Name}}' "$id" 2>/dev/null | sed 's#^/##' || echo unknown)
+              printf '\n===== %s state=%s health=%s =====\n' "$name" "$state" "$health" >> artifacts/unhealthy-container-logs.txt
+              docker logs --tail 200 "$id" >> artifacts/unhealthy-container-logs.txt 2>&1 || true
+            fi
+          done
+          if docker inspect m8-m7-sandbox >/dev/null 2>&1; then
+            docker logs --tail 200 m8-m7-sandbox > artifacts/m7-sandbox.log 2>&1 || true
+          fi
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          secrets = [os.environ.get(name, "") for name in (
+              "JWT_SECRET", "QR_INTERNAL_API_KEY", "M7_API_KEY",
+              "M9_DISPATCH_AUTH_TOKEN", "M1_OPERADOR_PASSWORD",
+          )]
+          for path in Path("artifacts").glob("*"):
+              if not path.is_file():
+                  continue
+              content = path.read_text(encoding="utf-8", errors="replace")
+              for secret in secrets:
+                  if secret:
+                      content = content.replace(secret, "[REDACTED]")
+              content = re.sub(
+                  r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b",
+                  "[REDACTED_JWT]",
+                  content,
+              )
+              content = re.sub(
+                  r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*",
+                  r"\1[REDACTED_TOKEN]",
+                  content,
+              )
+              content = re.sub(
+                  r"(?i)(JWT_SECRET|QR_INTERNAL_API_KEY|M7_API_KEY|M9_DISPATCH_AUTH_TOKEN|M1_OPERADOR_PASSWORD)(\s*[=:]\s*)([^\s,;]+)",
+                  r"\1\2[REDACTED]",
+                  content,
+              )
+              content = re.sub(
+                  r'(?i)("(?:access_token|refresh_token|token|password|secret|api_key)"\s*:\s*")[^"]*(")',
+                  r"\1[REDACTED]\2",
+                  content,
+              )
+              path.write_text(content, encoding="utf-8")
+          PY
+
+      - name: Generar reporte de esta corrida
+        if: ${{ always() }}
+        shell: bash
+        env:
+          INFRA: ${{ steps.infra.outcome }}
+          M1_M4_M2: ${{ steps.m1_m4_m2.outcome }}
+          M5_M9: ${{ steps.m5_m9.outcome }}
+          HEALTH: ${{ steps.health.outcome }}
+          E2E_OUTCOME: ${{ steps.e2e.outcome }}
+          E2E_EXIT_CODE: ${{ steps.e2e.outputs.exit_code }}
+        run: |
+          mkdir -p artifacts
+          python3 - <<'PY'
+          import os
+          import re
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          output_path = Path("artifacts/e2e-output.log")
+          output = output_path.read_text(encoding="utf-8", errors="replace") if output_path.exists() else ""
+
+          def count(label):
+              match = re.search(rf"(?:#|ℹ)?\s*{label}\s+(\d+)", output)
+              return int(match.group(1)) if match else None
+
+          total, passed, failed = count("tests"), count("pass"), count("fail")
+          exit_code = os.environ.get("E2E_EXIT_CODE") or "not-run"
+          stages = [os.environ.get(name, "skipped") for name in ("INFRA", "M1_M4_M2", "M5_M9")]
+          health = os.environ.get("HEALTH", "skipped")
+          e2e_outcome = os.environ.get("E2E_OUTCOME", "skipped")
+          passed_all = (
+              all(stage == "success" for stage in stages)
+              and health == "success"
+              and e2e_outcome == "success"
+              and exit_code == "0"
+              and total is not None and total > 0
+              and passed == total and failed == 0
+          )
+          overall = "PASS" if passed_all else "FAIL"
+          now = datetime.now(timezone.utc).isoformat()
+          counts = f"{passed if passed is not None else 'n/a'}/{total if total is not None else 'n/a'} passed; {failed if failed is not None else 'n/a'} failed"
+          report = f"""# Informe de validación E2E de nueve módulos
+
+          **Generado (UTC):** {now}
+          **Ejecución:** GitHub Actions `workflow_dispatch`
+          **Overall:** {overall}
+
+          ## Evidencia
+
+          | Etapa | Resultado | Detalle |
+          |---|---|---|
+          | Infraestructura | {stages[0]} | `docker compose up --wait` |
+          | M1, M3, M4 y M2 | {stages[1]} | Una sola réplica M2; gateway temporal dirigido a `m2-api-1`. |
+          | M5, M6, M8 y M9 | {stages[2]} | No se levanta M7 real. |
+          | Salud M1-M9 | {health} | `node --env-file=.env tests-integracion/salud.mjs` |
+          | E2E | {overall if passed_all else 'FAIL/UNVERIFIED'} | Exit code: {exit_code}; {counts}. |
+
+          **Comando E2E:** `node --env-file=.env --test tests-integracion/flujo-completo.e2e.mjs`
+          **Reserva programada:** habilitada; **pago:** efectivo.
+
+          ## Alcance y brechas
+
+          - M7 es el sandbox contractual `m8-m7-sandbox`, en memoria; esto no valida la persistencia real de M7 en Supabase ni Mercado Pago.
+          - M3 usa valores Supabase deliberadamente inválidos para activar su fallback local; esto no valida persistencia real de M3 en Supabase.
+          - M2 se ejecuta con una réplica para reducir recursos; no se valida alta disponibilidad.
+          - La salida íntegra, exit code, `docker compose ps` y logs de contenedores unhealthy/exited están en este artefacto; los secretos se redactan y `.env` no se incluye.
+          """
+          Path("artifacts/runtime-validation-report.md").write_text(report, encoding="utf-8")
+          PY
+
+      - name: Subir evidencia aunque falle
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-integracion-${{ github.run_id }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Limpiar stack efímero del runner
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          docker compose down --volumes --remove-orphans || true
+          docker stop m8-m7-sandbox >/dev/null 2>&1 || true
+          docker rm m8-m7-sandbox >/dev/null 2>&1 || true
+          docker network rm reservas-network >/dev/null 2>&1 || true
+          rm -f .env .e2e-single-replica.yml .e2e-m2-gateway.conf
+
+      - name: Exigir salud y E2E aprobados
+        if: ${{ always() }}
+        env:
+          INFRA: ${{ steps.infra.outcome }}
+          M1_M4_M2: ${{ steps.m1_m4_m2.outcome }}
+          M5_M9: ${{ steps.m5_m9.outcome }}
+          HEALTH: ${{ steps.health.outcome }}
+          E2E_OUTCOME: ${{ steps.e2e.outcome }}
+          E2E_EXIT_CODE: ${{ steps.e2e.outputs.exit_code }}
+        run: |
+          if [[ "$INFRA" != success || "$M1_M4_M2" != success || "$M5_M9" != success || "$HEALTH" != success || "$E2E_OUTCOME" != success || "$E2E_EXIT_CODE" != 0 ]]; then
+            echo 'E2E integral no aprobado; revisar el artefacto de evidencia.'
+            exit 1
+          fi
+          echo 'E2E integral aprobado.'
