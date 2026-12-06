@@ -8,7 +8,7 @@ services:
       M9_DEMO_AUTH_SECRET: ${M9_DEMO_JWT_SECRET:?Ejecutar npm run integration:up dentro de M9}
       DISPATCH_MODE: rest
       M5_BASE_URL: http://m5-dispatch-service:3005
-      M5_TIMEOUT_MS: '10000'
+      M5_TIMEOUT_MS: '20000'
       M7_BASE_URL: http://m7-api:3000
       M5_SERVICE_TOKEN: ${M9_DEMO_TOKEN:?Ejecutar npm run integration:up dentro de M9}
       M5_DEMO_CLIENT_ID: '99999999-9999-4999-8999-999999999999'
