@@ -36,6 +36,8 @@ services:
     depends_on:
       m5-postgres-db:
         condition: service_healthy
+      m5-db-migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       rabbitmq:
@@ -49,6 +51,33 @@ services:
     networks:
       - reservas-network
     restart: unless-stopped
+
+  # Prisma CLI solo está disponible en la etapa builder. Aplicar el esquema
+  # antes de iniciar la API evita que M5 arranque con tablas inexistentes.
+  m5-db-migrate:
+    image: p3-ae1-2026-m5-db-migrate:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+    command:
+      [
+        "npx",
+        "prisma",
+        "db",
+        "push",
+        "--schema",
+        "prisma/schema.prisma",
+        "--skip-generate",
+      ]
+    environment:
+      DATABASE_URL: "postgresql://postgres:${M5_DB_PASSWORD:-postgres}@m5-postgres-db:5432/dispatch_db?schema=public"
+    depends_on:
+      m5-postgres-db:
+        condition: service_healthy
+    networks:
+      - reservas-network
+    restart: "no"
 
   # Base de datos propia de M5. No se publica en el host.
   m5-postgres-db:
