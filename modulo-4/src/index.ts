@@ -38,7 +38,11 @@ async function bootstrap() {
 
   // Publicador y Consumidor de Eventos RabbitMQ
   const eventPublisher = new RabbitMQEventPublisher(rabbitmqConnection);
-  const tripEventHandler = new TripEventHandler(locationRepository, eventPublisher);
+  const tripEventHandler = new TripEventHandler(
+    locationRepository,
+    eventPublisher,
+    config.locationTtlSeconds
+  );
   const tripEventConsumer = new RabbitMQTripEventConsumer(
     rabbitmqConnection,
     tripEventHandler,

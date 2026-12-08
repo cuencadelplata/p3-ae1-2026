@@ -6,7 +6,9 @@ import { Logger } from '../../infrastructure/logger/structured.logger.js';
 export class TripEventHandler {
   public constructor(
     private readonly locationRepository: LocationRepository,
-    private readonly eventPublisher: EventPublisher
+    private readonly eventPublisher: EventPublisher,
+    // Tiempo de vida (segundos) de la ubicación en Redis; llega desde LOCATION_TTL_SECONDS
+    private readonly locationTtlSeconds = 60
   ) {}
 
   public async handleTripEvent(event: TripEvent): Promise<void> {
@@ -50,7 +52,7 @@ export class TripEventHandler {
         updatedAt: new Date().toISOString()
       };
 
-      await this.locationRepository.saveIfNewer(updatedLocation, 60);
+      await this.locationRepository.saveIfNewer(updatedLocation, this.locationTtlSeconds);
 
       Logger.info(
         `Disponibilidad del conductor ${driverId} actualizada a ${newAvailability} por evento ${eventType}`,
