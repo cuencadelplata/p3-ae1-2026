@@ -10,6 +10,7 @@ import type { RabbitMQConnection } from './rabbitmq.connection.js';
 
 export class RabbitMQTripEventConsumer {
   private readonly maxRetries = 3;
+  private readonly queueName = 'm4.trip-events.queue';
   private subscribedChannel: amqp.Channel | null = null;
   private running = false;
   private retryTimer?: ReturnType<typeof setTimeout>;
@@ -36,7 +37,7 @@ export class RabbitMQTripEventConsumer {
       const channel = await this.connectionManager.getChannel();
       if (!this.running || !channel || this.subscribedChannel === channel) return;
 
-      const queueName = 'm4.trip-events.queue';
+      const queueName = this.queueName;
       await channel.prefetch(1);
       if (!this.running) return;
 
@@ -115,11 +116,9 @@ export class RabbitMQTripEventConsumer {
       return;
     }
 
-    // Contar reintentos previos mediante headers de RabbitMQ
-    const deathHeader = msg.properties.headers?.['x-death'];
-    const retryCount = deathHeader && Array.isArray(deathHeader) && deathHeader.length > 0
-      ? Number(deathHeader[0].count || 0)
-      : 0;
+    // Contar reintentos previos con un header propio. RabbitMQ solo agrega 'x-death' cuando el
+    // mensaje pasa por un dead-letter exchange, no al reencolar, así que no sirve como contador.
+    const retryCount = Number(msg.properties.headers?.['x-retry-count'] || 0);
 
     try {
       const tripEvent: TripEvent = {
@@ -154,7 +153,15 @@ export class RabbitMQTripEventConsumer {
         channel.nack(msg, false, false);
       } else {
         Logger.warn(`Reintentando procesamiento de eventId ${eventId} (intento ${retryCount + 1}/${this.maxRetries})`);
-        channel.nack(msg, false, true);
+        // Se vuelve a publicar una copia con el contador aumentado y se confirma la original
+        channel.sendToQueue(this.queueName, msg.content, {
+          persistent: true,
+          contentType: msg.properties.contentType,
+          messageId: msg.properties.messageId,
+          correlationId: msg.properties.correlationId,
+          headers: { ...msg.properties.headers, 'x-retry-count': retryCount + 1 }
+        });
+        channel.ack(msg);
       }
     }
   }

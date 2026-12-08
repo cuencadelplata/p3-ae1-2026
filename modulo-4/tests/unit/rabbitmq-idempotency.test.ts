@@ -183,6 +183,49 @@ describe('RabbitMQ, Adaptación M6 e Idempotencia (RNF-07 / RNF-08 / Requerimien
     expect(publishedEvents.map((e) => e.available)).toEqual([false, true]);
   });
 
+  describe('reintentos ante fallas al procesar', () => {
+    const buildMsg = (retryCount?: number) => ({
+      content: Buffer.from(JSON.stringify({
+        eventId: 'evt-falla',
+        tripId: 'trip-99',
+        driverId: 100,
+        eventType: 'viaje.iniciado'
+      })),
+      properties: { headers: retryCount === undefined ? {} : { 'x-retry-count': retryCount } },
+      fields: { routingKey: 'viaje.iniciado' }
+    }) as any;
+
+    beforeEach(() => {
+      vi.spyOn(tripEventHandler, 'handleTripEvent').mockRejectedValue(new Error('Redis caído'));
+    });
+
+    it('vuelve a publicar el mensaje con el contador de reintentos aumentado', async () => {
+      const mockChannel = { ack: vi.fn(), nack: vi.fn(), sendToQueue: vi.fn() } as any;
+      const msg = buildMsg();
+
+      await consumer.processMessage(mockChannel, msg);
+
+      expect(mockChannel.sendToQueue).toHaveBeenCalledWith(
+        'm4.trip-events.queue',
+        msg.content,
+        expect.objectContaining({ headers: { 'x-retry-count': 1 } })
+      );
+      expect(mockChannel.ack).toHaveBeenCalledWith(msg);
+      expect(mockChannel.nack).not.toHaveBeenCalled();
+    });
+
+    it('envía el mensaje a la DLQ al llegar al máximo de reintentos', async () => {
+      const mockChannel = { ack: vi.fn(), nack: vi.fn(), sendToQueue: vi.fn() } as any;
+      const msg = buildMsg(3);
+
+      await consumer.processMessage(mockChannel, msg);
+
+      expect(mockChannel.nack).toHaveBeenCalledWith(msg, false, false);
+      expect(mockChannel.sendToQueue).not.toHaveBeenCalled();
+      expect(mockChannel.ack).not.toHaveBeenCalled();
+    });
+  });
+
   it('debe ignorar eventos duplicados con el mismo eventId debido a la verificación de idempotencia', async () => {
     const mockChannel = {
       ack: vi.fn(),
