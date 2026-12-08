@@ -143,6 +143,46 @@ describe('RabbitMQ, Adaptación M6 e Idempotencia (RNF-07 / RNF-08 / Requerimien
     expect(mockChannel.ack).not.toHaveBeenCalled();
   });
 
+  it('debe enviar a DLQ un evento con tipo desconocido sin cambiar la disponibilidad', async () => {
+    const mockChannel = { ack: vi.fn(), nack: vi.fn() } as any;
+    const mockMsg = {
+      content: Buffer.from(
+        JSON.stringify({
+          eventId: 'evt-unknown-type',
+          tripId: 'trip-99',
+          driverId: 100,
+          eventType: 'viaje.pausado',
+          occurredAt: new Date().toISOString()
+        })
+      ),
+      properties: { headers: {} },
+      fields: { routingKey: 'viaje.pausado' }
+    } as any;
+
+    await consumer.processMessage(mockChannel, mockMsg);
+
+    expect(mockChannel.nack).toHaveBeenCalledWith(mockMsg, false, false);
+    expect(mockChannel.ack).not.toHaveBeenCalled();
+    expect((await repository.get(100))?.available).toBe(true);
+    expect(await eventStore.isEventProcessed('evt-unknown-type')).toBe(false);
+  });
+
+  it('debe aceptar los nombres en inglés que también publica M6 (TripCompleted)', async () => {
+    const mockChannel = { ack: vi.fn(), nack: vi.fn() } as any;
+    const buildMsg = (eventId: string, eventType: string) => ({
+      content: Buffer.from(JSON.stringify({ eventId, tripId: 'trip-99', driverId: 100, eventType })),
+      properties: { headers: {} },
+      fields: { routingKey: eventType }
+    }) as any;
+
+    await consumer.processMessage(mockChannel, buildMsg('evt-en-1', 'TripStarted'));
+    await consumer.processMessage(mockChannel, buildMsg('evt-en-2', 'TripCompleted'));
+
+    expect(mockChannel.nack).not.toHaveBeenCalled();
+    expect((await repository.get(100))?.available).toBe(true);
+    expect(publishedEvents.map((e) => e.available)).toEqual([false, true]);
+  });
+
   it('debe ignorar eventos duplicados con el mismo eventId debido a la verificación de idempotencia', async () => {
     const mockChannel = {
       ack: vi.fn(),

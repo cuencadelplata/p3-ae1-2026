@@ -1,7 +1,10 @@
 import type amqp from 'amqplib';
 import type { TripEvent } from '../../domain/entities/location.entity.js';
 import type { EventStore } from '../../ports/event-store.port.js';
-import type { TripEventHandler } from '../../application/event-handlers/trip-event.handler.js';
+import {
+  isKnownTripEventType,
+  type TripEventHandler
+} from '../../application/event-handlers/trip-event.handler.js';
 import { Logger } from '../logger/structured.logger.js';
 import type { RabbitMQConnection } from './rabbitmq.connection.js';
 
@@ -88,6 +91,17 @@ export class RabbitMQTripEventConsumer {
       Logger.warn('Mensaje de RabbitMQ descartado por formato inválido (falta eventId, eventType o driverId entero válido). Enviando a DLQ.', {
         payload,
         parsedDriverId: driverId
+      });
+      channel.nack(msg, false, false);
+      return;
+    }
+
+    // Un tipo de evento que M4 no conoce no puede cambiar la disponibilidad: se aparta en la DLQ
+    if (!isKnownTripEventType(rawEventType)) {
+      Logger.warn(`Mensaje de RabbitMQ descartado por tipo de evento desconocido (${rawEventType}). Enviando a DLQ.`, {
+        eventId,
+        driverId,
+        eventType: rawEventType
       });
       channel.nack(msg, false, false);
       return;

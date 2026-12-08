@@ -3,6 +3,15 @@ import type { EventPublisher } from '../../ports/event-publisher.port.js';
 import type { LocationRepository } from '../../ports/location-repository.port.js';
 import { Logger } from '../../infrastructure/logger/structured.logger.js';
 
+// Tipos de evento de viaje que M4 sabe procesar (nombres de M6 en español y en inglés)
+const TRIP_STARTED_TYPES = ['tripstarted', 'viaje.iniciado'];
+const TRIP_ENDED_TYPES = ['tripcompleted', 'viaje.finalizado', 'tripcancelled', 'viaje.cancelado'];
+
+export function isKnownTripEventType(eventType: string): boolean {
+  const normalized = eventType.toLowerCase();
+  return TRIP_STARTED_TYPES.includes(normalized) || TRIP_ENDED_TYPES.includes(normalized);
+}
+
 export class TripEventHandler {
   public constructor(
     private readonly locationRepository: LocationRepository,
@@ -34,14 +43,9 @@ export class TripEventHandler {
     const normalizedType = String(eventType).toLowerCase();
     let newAvailability = currentLocation.available;
 
-    if (normalizedType === 'tripstarted' || normalizedType === 'viaje.iniciado') {
+    if (TRIP_STARTED_TYPES.includes(normalizedType)) {
       newAvailability = false;
-    } else if (
-      normalizedType === 'tripcompleted' ||
-      normalizedType === 'viaje.finalizado' ||
-      normalizedType === 'tripcancelled' ||
-      normalizedType === 'viaje.cancelado'
-    ) {
+    } else if (TRIP_ENDED_TYPES.includes(normalizedType)) {
       newAvailability = true;
     }
 
