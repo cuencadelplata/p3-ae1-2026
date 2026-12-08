@@ -7,6 +7,7 @@ export interface AppConfig {
   nodeEnv: string;
   locationTtlSeconds: number;
   m1Url: string;
+  m1TimeoutMs: number;
   m3Url: string;
   redisUrl: string;
   redisKeyPrefix: string;
@@ -28,6 +29,7 @@ export const config: AppConfig = {
   nodeEnv: process.env.NODE_ENV || 'development',
   locationTtlSeconds: Number(process.env.LOCATION_TTL_SECONDS || 60),
   m1Url: process.env.M1_URL || 'http://localhost:3001',
+  m1TimeoutMs: Number(process.env.M1_TIMEOUT_MS || 5000),
   m3Url: process.env.M3_URL || 'http://localhost:3003',
   redisUrl: process.env.REDIS_URL || 'redis://127.0.0.1:6379',
   redisKeyPrefix: process.env.REDIS_KEY_PREFIX || 'driver:',

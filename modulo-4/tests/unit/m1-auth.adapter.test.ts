@@ -69,5 +69,20 @@ describe('M1AuthAdapter (Requerimiento 2)', () => {
 
       await expect(adapter.validateConductorIdentity('Bearer x', 101)).rejects.toThrow(UnauthorizedError);
     });
+
+    it('debe cortar la espera si M1 no responde dentro del tiempo limite', async () => {
+      // Simula un M1 colgado: solo termina cuando se cancela la petición
+      const hangingFetch = vi.fn((_url: string, options: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          options.signal?.addEventListener('abort', () => reject(options.signal?.reason));
+        })
+      );
+      vi.stubGlobal('fetch', hangingFetch);
+      const adapter = new M1AuthAdapter('http://m1.local', false, 50);
+
+      await expect(adapter.validateConductorIdentity('Bearer x', 101)).rejects.toThrow(
+        'El servicio de autenticación M1 no respondió a tiempo'
+      );
+    });
   });
 });

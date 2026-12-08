@@ -28,7 +28,7 @@ async function bootstrap() {
   const historyRepository = new PostgresLocationHistoryRepository(config.postgresUrl);
 
   // Adaptador de Autenticación M1
-  const authService = new M1AuthAdapter(config.m1Url, config.skipAuthValidation);
+  const authService = new M1AuthAdapter(config.m1Url, config.skipAuthValidation, config.m1TimeoutMs);
 
   // Almacén de Idempotencia Redis
   const eventStore = new RedisEventStore(config.redisUrl);

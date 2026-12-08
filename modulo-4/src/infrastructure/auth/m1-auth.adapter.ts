@@ -6,7 +6,9 @@ import { Logger } from '../logger/structured.logger.js';
 export class M1AuthAdapter implements AuthService {
   public constructor(
     private readonly m1Url: string,
-    private readonly skipValidation = false
+    private readonly skipValidation = false,
+    // Máximo de milisegundos que esperamos la respuesta de M1 antes de cortar
+    private readonly timeoutMs = 5000
   ) {}
 
   public async validateConductorIdentity(token: string, targetDriverId: number): Promise<M1UserValidationResponse> {
@@ -33,7 +35,9 @@ export class M1AuthAdapter implements AuthService {
         headers: {
           Authorization: cleanToken,
           Accept: 'application/json'
-        }
+        },
+        // Si M1 no responde a tiempo, la petición se cancela en lugar de quedar colgada
+        signal: AbortSignal.timeout(this.timeoutMs)
       });
 
       if (!response.ok) {
@@ -65,6 +69,10 @@ export class M1AuthAdapter implements AuthService {
     } catch (error) {
       if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
         throw error;
+      }
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        Logger.error(`M1 no respondió dentro de ${this.timeoutMs} ms`, error, { targetDriverId });
+        throw new UnauthorizedError('El servicio de autenticación M1 no respondió a tiempo');
       }
       Logger.error('Falla inesperada al comunicar con el servicio M1', error);
       throw new UnauthorizedError('Falla en la validación de identidad con el servicio M1');

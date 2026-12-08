@@ -71,7 +71,7 @@ export const createApp = (dependencies: AppDependencies = {}): Application => {
       : new HttpGeocodingAdapter(config.geocodingProviderUrl, config.geocodingApiKey, config.geocodingTimeoutMs));
 
   const auth: AuthService =
-    dependencies.authService || new M1AuthAdapter(config.m1Url, config.skipAuthValidation);
+    dependencies.authService || new M1AuthAdapter(config.m1Url, config.skipAuthValidation, config.m1TimeoutMs);
 
   // Casos de Uso
   const updateLocationUseCase = new UpdateLocationUseCase(repository, historyRepo, config.locationTtlSeconds);
